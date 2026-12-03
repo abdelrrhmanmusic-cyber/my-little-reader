@@ -210,7 +210,7 @@ function render(){
  document.querySelectorAll("[data-i18n]").forEach(function(e){e.textContent=t[e.dataset.i18n]});
  document.getElementById("lang").textContent=t.lang;
  document.getElementById("theme").innerHTML=S.theme=="light"?MOON:SUN;
- document.getElementById("grid").innerHTML=BOOKS.map(function(b){return '<div class="card"><img data-buy="'+b.id+'" src="'+b.img+'" alt="'+t["b"+b.id]+'"><h3>'+t["b"+b.id]+'</h3><div class="price">'+pr(b.id)+' '+t.cur+'</div><div class="row"><button class="btn pri" data-buy="'+b.id+'">'+t.buy+'</button><button class="btn add" data-add="'+b.id+'">'+t.add+'</button></div></div>'}).join("");
+ document.getElementById("grid").innerHTML=BOOKS.map(function(b){return '<div class="card"><img data-buy="'+b.id+'" src="'+b.img+'" alt="'+t["b"+b.id]+'"><h3>'+t["b"+b.id]+'</h3><div class="price">'+pr(b.id)+' '+t.cur+'</div><div class="row">'+(soldOut(b.id)?'<button class="btn pri" disabled style="opacity:.6;cursor:not-allowed">نفدت الكمية</button>':'<button class="btn pri" data-buy="'+b.id+'">'+t.buy+'</button><button class="btn add" data-add="'+b.id+'">'+t.add+'</button>')+'</div></div>'}).join("");
  count();
  route(false);
 }
@@ -224,6 +224,7 @@ function order(){
 function flash(e){e.classList.add("flash");setTimeout(function(){e.classList.remove("flash")},300)}
 document.addEventListener("click",function(e){
  var a=e.target.closest("[data-add]"),b=e.target.closest("[data-buy]");
+ if(a&&soldOut(+a.dataset.add)){toast("نفدت الكمية",false);a=null}
  if(a){var id=a.dataset.add,c=C[S.lang];if(S.cart[id]>0)toast(c.dup,false);else{S.cart[id]=1;count();save();toast(c.added,true)}}
  if(b){location.hash="book-"+b.dataset.buy}
 });
@@ -293,7 +294,7 @@ document.addEventListener("click",function(e){
  var g=e.target.closest("[data-go]"),th=e.target.closest("[data-th]"),ck=e.target.closest("[data-chk]");
  if(g){var n=gal(cur.id).length;cur.i=(cur.i+ +g.dataset.go+n)%n;sync()}
  if(th){cur.i=+th.dataset.th;sync()}
- if(ck){location.hash="order-"+ck.dataset.chk;return}
+ if(ck){if(soldOut(+ck.dataset.chk)){toast("نفدت الكمية",false);return}location.hash="order-"+ck.dataset.chk;return}
  if(0){var t=T[S.lang];window.open("https://wa.me/"+PHONE+"?text="+encodeURIComponent(t.msg+"\n• "+t["b"+ck.dataset.chk]+" × 1"),"_blank")}
 });
 window.addEventListener("hashchange",function(){route(true)});
@@ -324,10 +325,14 @@ function sendOrder(){
  if(cart){BOOKS.forEach(function(b){if(S.cart[b.id]>0)items.push([b.id,S.cart[b.id]])});if(!items.length){alert(c.empty);return}}
  else items.push([ord.id,ord.qty]);
  if(!ord.name.trim()||!ord.phone.trim()||!ord.addr.trim()||ord.gov<0){alert(o.err);return}
+ var se=stockErr(items);if(se){alert(se);return}
  var t=T[S.lang],g=GOV[ord.gov],sb=subT(),ar=S.lang=="ar",cu=ar?" جنيه مصري":" EGP";
  var m="🛒 *"+(ar?"طلب جديد":"New order")+"*\n\n"+(ar?"المنتجات:":"Products:")+"\n"+items.map(function(i){return "• "+t["b"+i[0]]+" × "+i[1]}).join("\n")+"\n\n"+(ar?"السعر: ":"Price: ")+sb+cu+"\n"+(ar?"التوصيل: ":"Delivery: ")+g[2]+cu+"\n"+(ar?"الإجمالي: ":"Total: ")+(sb+g[2])+cu+"\n\n"+(ar?"الاسم: ":"Name: ")+ord.name+"\n"+(ar?"رقم الهاتف: ":"Phone: ")+ord.phone+"\n"+(ar?"العنوان: ":"Address: ")+ord.addr+"\n"+(ar?"المحافظة: ":"Governorate: ")+g[ar?0:1];
  window.open("https://wa.me/"+PHONE+"?text="+encodeURIComponent(m),"_blank");
- if(db)db.collection("orders").add({createdAt:firebase.firestore.FieldValue.serverTimestamp(),customer_name:ord.name,phone:ord.phone,address:ord.addr,governorate:g[0],items:items.map(function(i){return {product_id:i[0],name:T.ar["b"+i[0]],qty:i[1],price:pr(i[0])}}),subtotal:sb,shipping:g[2],total:sb+g[2],message:m}).catch(function(){});
+ if(db){var od={createdAt:firebase.firestore.FieldValue.serverTimestamp(),customer_name:ord.name,phone:ord.phone,address:ord.addr,governorate:g[0],items:items.map(function(i){return {product_id:i[0],name:T.ar["b"+i[0]],qty:i[1],price:pr(i[0])}}),subtotal:sb,shipping:g[2],total:sb+g[2],message:m},nd=need(items);
+  db.runTransaction(async function(tx){var ap=[],ids=Object.keys(nd),snaps=[];for(var k=0;k<ids.length;k++)snaps.push(await tx.get(db.doc("products/"+ids[k])));
+   snaps.forEach(function(sn,k){if(sn.exists&&typeof sn.data().stock=="number"){var d=Math.min(nd[ids[k]],sn.data().stock);if(d>0){tx.update(sn.ref,{stock:sn.data().stock-d});ap.push({id:+ids[k],qty:d})}}});
+   od.stock_applied=ap;tx.set(db.collection("orders").doc(),od)}).then(function(){loadRemote()}).catch(function(){db.collection("orders").add(od).catch(function(){})})}
 }
 document.addEventListener("click",function(e){
  var cq=e.target.closest("[data-cq]"),cr=e.target.closest("[data-cr]");
@@ -338,6 +343,10 @@ document.addEventListener("click",function(e){
 });
 var DEF={};BOOKS.forEach(function(b){DEF[b.id]=b.img});
 function B(id){return BOOKS.filter(function(b){return b.id==id})[0]}
+function need(items){var n={};items.forEach(function(i){var b=B(i[0]);if(!b)return;if(b.bundle&&b.bundle.length)b.bundle.forEach(function(c){n[c]=(n[c]||0)+i[1]});else n[b.id]=(n[b.id]||0)+i[1]});return n}
+function leftOf(id){var b=B(id);return b&&typeof b.stock=="number"?b.stock:Infinity}
+function soldOut(id){var b=B(id);if(!b)return false;if(b.bundle&&b.bundle.length)return b.bundle.some(function(c){return leftOf(c)<=0});return leftOf(id)<=0}
+function stockErr(items){var n=need(items);for(var k in n){if(n[k]>leftOf(+k))return leftOf(+k)<=0?"نفدت الكمية":"الكمية المتاحة أقل من المطلوب"}return null}
 function pr(id){var b=B(id);return b&&b.price!=null?b.price:PRICE}
 var db=null;
 try{if(window.firebase&&window.FB_CONFIG&&FB_CONFIG.projectId&&FB_CONFIG.projectId.indexOf("YOUR")<0){firebase.initializeApp(FB_CONFIG);db=firebase.firestore()}}catch(e){}
@@ -351,7 +360,7 @@ async function loadRemote(){
    if(s.site_name){document.querySelector(".brand span").textContent=s.site_name;document.querySelector(".fbrand strong").textContent=s.site_name;document.title=s.site_name}
    if(s.facebook)document.querySelector('.soc a[aria-label="Facebook"]').href=s.facebook;
    document.querySelectorAll(".wal").forEach(function(a){a.href="https://wa.me/"+PHONE})}
-  if(p.length)BOOKS=p.map(function(x){T.ar["b"+x.id]=T.en["b"+x.id]=x.name;T.ar["d"+x.id]=T.en["d"+x.id]=x.description||"";return {id:x.id,img:x.cover_url||DEF[x.legacy]||sample(x.id,0),price:x.price,gallery:x.gallery||[]}});
+  if(p.length)BOOKS=p.map(function(x){T.ar["b"+x.id]=T.en["b"+x.id]=x.name;T.ar["d"+x.id]=T.en["d"+x.id]=x.description||"";return {id:x.id,img:x.cover_url||DEF[x.legacy]||sample(x.id,0),price:x.price,gallery:x.gallery||[],stock:typeof x.stock=="number"?x.stock:null,bundle:x.bundle||[]}});
   if(g&&g.length)GOV=g.map(function(x){return [x.ar,x.en,x.price]});
  }catch(e){}
  render();
